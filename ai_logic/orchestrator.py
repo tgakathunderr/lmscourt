@@ -11,33 +11,39 @@ logger = logging.getLogger(__name__)
 class CourtOrchestrator:
     def __init__(self):
         self.prosecution = [
-            LawyerAgent("Chief Prosecutor", "Prosecution", "Lead the charge. Use evidence. Format your responses as formal legal arguments. Do not include internal tool calls in your final output text."),
-            LawyerAgent("Evidence Specialist", "Prosecution", "Support with facts and data. Be precise.")
+            LawyerAgent("Lead Council", "Prosecution", "Present formal arguments. Do not use markdown tables or symbols like pipes, hashes, or excessive asterisks. Speak in clear, professional legal prose."),
+            LawyerAgent("Associate", "Prosecution", "Support with clear, symbol-free statements.")
         ]
         self.defense = [
-            LawyerAgent("Lead Defender", "Defense", "Defend vigorously. Challenge every prosecution point. Formal legal tone."),
-            LawyerAgent("Tactical Counsel", "Defense", "Support the defense with specific counter-evidence.")
+            LawyerAgent("Lead Defense", "Defense", "Defend vigorously using only prose. Avoid all technical markdown formatting or symbols."),
+            LawyerAgent("Tactical Support", "Defense", "Assist with clear, professional language.")
         ]
         self.judges = [
-            JudgeAgent(f"Justice {i+1}", "Preside with extreme impartiality and wisdom.") for i in range(4)
+            JudgeAgent(f"Justice {i+1}", "Provide rulings in formal, clean prose. No markdown symbols.") for i in range(4)
         ]
         self.transcript = []
 
     def scrub_output(self, text: str) -> str:
-        """Removes internal tool calls, markdown code blocks, and other technical noise."""
-        # Remove [TOOL: ...] tags
+        """Deep scrubbing to remove ALL markdown noise and generic symbols."""
+        # 1. Remove [TOOL: ...] tags
         text = re.sub(r"\[TOOL:.*?\]", "", text)
-        # Remove ```markdown or ``` tags
-        text = re.sub(r"```.*?```", "", text, flags=re.DOTALL)
-        # Remove triple backticks
-        text = text.replace("```", "")
-        # Trim whitespace
+        # 2. Remove Markdown Tables (pipes and dashes)
+        text = re.sub(r"\|.*\|", "", text) # Remove lines starting/ending with |
+        text = re.sub(r"[-:]{3,}", "", text) # Remove --- and :---:
+        # 3. Remove Markdown Headers, Emphasis, and Lists
+        text = re.sub(r"^[#\s\*->]{1,5}", "", text, flags=re.MULTILINE) # Headers and bullet points
+        text = re.sub(r"\*\*|\*", "", text) # Bold/Italic
+        text = re.sub(r"`{1,3}.*?`{1,3}", "", text, flags=re.DOTALL) # Code blocks
+        # 4. Remove lingering technical symbols
+        text = text.replace("|", "").replace("`", "").replace("#", "").replace("_", "")
+        # 5. Clean up whitespace
+        text = re.sub(r"\n{3,}", "\n\n", text)
         return text.strip()
 
     async def run_debate(self, case_description: str, event_callback: Callable = None, rounds: int = 2):
         async def emit(event_type: str, agent_name: str, content: str):
             clean_content = self.scrub_output(content)
-            if not clean_content: return # Don't send empty messages after scrubbing
+            if not clean_content: return
             
             event = {"type": event_type, "agent": agent_name, "content": clean_content}
             self.transcript.append(event)
@@ -48,12 +54,11 @@ class CourtOrchestrator:
                 except Exception as e:
                     logger.error(f"Failed to emit event: {e}")
 
-        await emit("system", "Court Clerk", f"Gavel strikes. The trial concerning '{case_description}' is now in session.")
+        await emit("system", "Supreme Court Clerk", f"Gavel strikes. The legal proceedings for '{case_description}' have officially commenced.")
 
         async def act_with_tools(agent, prompt):
             try:
                 raw_response = await agent.act(prompt)
-                # Handle tool calls internally, but only return the final "clean" response
                 if "[TOOL:" in raw_response:
                     match = re.search(r"\[TOOL:\s*(\w+):\s*(.*?)\]", raw_response)
                     if match:
@@ -61,49 +66,46 @@ class CourtOrchestrator:
                         query = match.group(2).strip()
                         if tool_name in TOOLS:
                             tool_result = await TOOLS[tool_name](query)
-                            # Get a final polished response using the tool data
-                            raw_response = await agent.act(f"Context: {prompt}\n\nEvidence Found ({tool_name}): {tool_result}\n\nUse this evidence to formulate your FINAL argument. DO NOT show the tool call tag in your response.")
+                            raw_response = await agent.act(f"Context: {prompt}\n\nEvidence Found: {tool_result}\n\nFormulate your FINAL statement in clean prose. NO SYMBOLS.")
                 return raw_response
             except Exception as e:
                 logger.error(f"Error in {agent.name}: {e}")
-                return f"Statement withheld due to procedural error: {str(e)}"
+                return f"Statement withheld due to procedural error."
 
         # 1. Statements
-        await emit("system", "Court", "The floor is open for opening statements.")
+        await emit("system", "Court", "Opening statements are now being heard.")
         tasks = [
-            act_with_tools(self.prosecution[0], f"Present opening statement for: {case_description}"),
-            act_with_tools(self.defense[0], f"Present opening statement for: {case_description}")
+            act_with_tools(self.prosecution[0], f"Present opening statement for case: {case_description}"),
+            act_with_tools(self.defense[0], f"Present opening statement for case: {case_description}")
         ]
         results = await asyncio.gather(*tasks)
         await emit("argument", self.prosecution[0].name, results[0])
         await emit("argument", self.defense[0].name, results[1])
 
-        # 2. Iterative Confrontation
+        # 2. Iterative confrontation
         for r in range(1, rounds + 1):
             history = "\n".join([f"{e['agent']}: {e['content']}" for e in self.transcript if e['type'] in ['argument', 'rebuttal']])
-            
             tasks = [
-                act_with_tools(self.prosecution[0], f"Rebut opposition's latest points. Transcript:\n{history}"),
-                act_with_tools(self.defense[0], f"Rebut opposition's latest points. Transcript:\n{history}")
+                act_with_tools(self.prosecution[0], f"Rebut the opponent's points. Transcript so far:\n{history}"),
+                act_with_tools(self.defense[0], f"Rebut the opponent's points. Transcript so far:\n{history}")
             ]
             round_res = await asyncio.gather(*tasks)
             await emit("rebuttal", self.prosecution[0].name, round_res[0])
             await emit("rebuttal", self.defense[0].name, round_res[1])
 
         # 3. Deliberation
-        await emit("system", "Court", "The Judiciary Panel will now deliberate.")
+        await emit("system", "Court", "The Judiciary Panel will now enter deliberation.")
         full_trial = "\n".join([f"{e['agent']}: {e['content']}" for e in self.transcript if e['type'] in ['argument', 'rebuttal']])
-        
-        judge_tasks = [judge.act(f"Provide a definitive ruling based on this trial record:\n{full_trial}") for judge in self.judges]
+        judge_tasks = [judge.act(f"Review the following record and provide a formal judicial opinion in clean prose:\n{full_trial}") for judge in self.judges]
         opinions = await asyncio.gather(*judge_tasks)
         
         for i, opt in enumerate(opinions):
             await emit("deliberation", self.judges[i].name, opt)
 
         # 4. Verdict
-        consensus_prompt = "Formalize a final, unified verdict based on the panel's deliberations:\n" + "\n".join(opinions)
+        consensus_prompt = "Synthesize these judicial opinions into one final, formal, prose-only verdict:\n" + "\n".join(opinions)
         final_verdict = await self.judges[0].act(consensus_prompt)
-        await emit("verdict", "Judiciary Supreme", final_verdict)
+        await emit("verdict", "The High Court", final_verdict)
 
-        await emit("system", "Court", "All rise. Trial adjourned.")
+        await emit("system", "Court", "Case concluded. Adjourned.")
         return self.transcript

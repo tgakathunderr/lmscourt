@@ -1,6 +1,26 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { Gavel, Search, Shield, Hammer, Info, Command, ArrowRight, Zap, Target, BookOpen } from 'lucide-react';
+import { Gavel, Command, Zap, Target, BookOpen, Shield, Hammer } from 'lucide-react';
 import './App.css';
+
+// Typewriter Component for the "Loading" effect
+const Typewriter = ({ text, delay = 15, onComplete }) => {
+    const [displayedText, setDisplayedText] = useState('');
+    const [index, setIndex] = useState(0);
+
+    useEffect(() => {
+        if (index < text.length) {
+            const timeout = setTimeout(() => {
+                setDisplayedText((prev) => prev + text[index]);
+                setIndex((prev) => prev + 1);
+            }, delay);
+            return () => clearTimeout(timeout);
+        } else if (onComplete) {
+            onComplete();
+        }
+    }, [index, text, delay, onComplete]);
+
+    return <span>{displayedText}</span>;
+};
 
 function App() {
     const [caseInput, setCaseInput] = useState('');
@@ -23,7 +43,8 @@ function App() {
         socket.onmessage = (e) => {
             const data = JSON.parse(e.data);
             if (data.agent) setActiveTeam(data.agent.toLowerCase());
-            setLedger(prev => [...prev, { ...data, timestamp: new Date().toLocaleTimeString() }]);
+            // For types like 'system' or system-generated concluding messages, we might want faster loading
+            setLedger(prev => [...prev, { ...data, timestamp: new Date().toLocaleTimeString(), id: Date.now() + Math.random() }]);
         };
         socket.onclose = () => {
             setAppState('CONCLUDED');
@@ -72,13 +93,13 @@ function App() {
                         <div className="capabilities-grid">
                             <div className="cap-card">
                                 <Target size={20} className="accent-gold" />
-                                <h4>Systematic Logic</h4>
-                                <p>Filtered, non-technical humanized output.</p>
+                                <h4>Clean Prose Only</h4>
+                                <p>Filtered, non-technical outputs focused on human-readable legal logic.</p>
                             </div>
                             <div className="cap-card">
                                 <BookOpen size={20} className="accent-gold" />
-                                <h4>Evidence Synthesizer</h4>
-                                <p>Web-augmented real-time research.</p>
+                                <h4>Streaming Narrative</h4>
+                                <p>Real-time argument generation with cinematic loading effects.</p>
                             </div>
                         </div>
                     </div>
@@ -86,7 +107,7 @@ function App() {
                     <div className="proceedings-layout">
                         <div className="timeline-container">
                             {ledger.map((entry, i) => (
-                                <div key={i} className={`ledger-entry ${entry.type} reveal-text`}>
+                                <div key={entry.id || i} className={`ledger-entry ${entry.type} reveal-text`}>
                                     <div className="entry-meta mono-font">
                                         <span className="entry-time">{entry.timestamp}</span>
                                         <span className="entry-actor">{entry.agent}</span>
@@ -94,10 +115,15 @@ function App() {
                                     <div className="entry-content">
                                         {entry.type === 'system' ? (
                                             <div className="system-notice title-font italic">
-                                                {entry.content}
+                                                <Typewriter text={entry.content} delay={10} />
                                             </div>
                                         ) : (
-                                            <p>{entry.content}</p>
+                                            <p>
+                                                <Typewriter
+                                                    text={entry.content}
+                                                    delay={entry.type === 'verdict' ? 30 : 5}
+                                                />
+                                            </p>
                                         )}
                                     </div>
                                     <div className="entry-footer">
@@ -124,13 +150,13 @@ function App() {
                                 <div className="register-item">
                                     <Gavel size={14} />
                                     <span>JUDICIARY</span>
-                                    <div className={`active-flag ${appState === 'ACTIVE' && !activeTeam ? 'on' : ''}`} />
+                                    <div className={`active-flag ${appState === 'ACTIVE' && activeTeam?.includes('justice') ? 'on' : ''}`} />
                                 </div>
                             </div>
 
                             <div className="case-brief glass">
-                                <h4 className="mono-font">BRIEF</h4>
-                                <p>{caseInput.substring(0, 150)}...</p>
+                                <h4 className="mono-font">SUMMARY</h4>
+                                <p>{caseInput.substring(0, 200)}...</p>
                             </div>
                         </aside>
                     </div>
