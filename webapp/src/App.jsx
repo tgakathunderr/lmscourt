@@ -1,25 +1,41 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { Gavel, Command, Zap, Target, BookOpen, Shield, Hammer } from 'lucide-react';
+import ReactMarkdown from 'react-markdown';
 import './App.css';
 
-// Typewriter Component for the "Loading" effect
-const Typewriter = ({ text, delay = 15, onComplete }) => {
+// Optimized Typewriter Component for "Chat App" speed
+// Now supports a chunks-per-frame approach for much faster rendering
+const Typewriter = ({ text = '', onComplete }) => {
     const [displayedText, setDisplayedText] = useState('');
     const [index, setIndex] = useState(0);
+    const CHUNK_SIZE = 8;
+    const INTERVAL = 5;
 
     useEffect(() => {
+        if (!text) return;
         if (index < text.length) {
             const timeout = setTimeout(() => {
-                setDisplayedText((prev) => prev + text[index]);
-                setIndex((prev) => prev + 1);
-            }, delay);
+                setDisplayedText(text.slice(0, index + CHUNK_SIZE));
+                setIndex((prev) => prev + CHUNK_SIZE);
+            }, INTERVAL);
             return () => clearTimeout(timeout);
         } else if (onComplete) {
             onComplete();
         }
-    }, [index, text, delay, onComplete]);
+    }, [index, text, onComplete]);
 
-    return <span>{displayedText}</span>;
+    if (!text) return null;
+
+    try {
+        return (
+            <div className="markdown-content">
+                <ReactMarkdown>{displayedText || ' '}</ReactMarkdown>
+            </div>
+        );
+    } catch (e) {
+        console.error("Markdown render error:", e);
+        return <div className="markdown-content">{displayedText}</div>;
+    }
 };
 
 function App() {
@@ -41,10 +57,19 @@ function App() {
 
         socket.onopen = () => socket.send(JSON.stringify({ description: caseInput }));
         socket.onmessage = (e) => {
-            const data = JSON.parse(e.data);
-            if (data.agent) setActiveTeam(data.agent.toLowerCase());
-            // For types like 'system' or system-generated concluding messages, we might want faster loading
-            setLedger(prev => [...prev, { ...data, timestamp: new Date().toLocaleTimeString(), id: Date.now() + Math.random() }]);
+            try {
+                const data = JSON.parse(e.data);
+                if (data.agent) setActiveTeam(data.agent.toLowerCase());
+                if (data.content) {
+                    setLedger(prev => [...prev, {
+                        ...data,
+                        timestamp: new Date().toLocaleTimeString(),
+                        id: Date.now() + Math.random()
+                    }]);
+                }
+            } catch (err) {
+                console.error("Failed to parse message:", err);
+            }
         };
         socket.onclose = () => {
             setAppState('CONCLUDED');
@@ -93,13 +118,13 @@ function App() {
                         <div className="capabilities-grid">
                             <div className="cap-card">
                                 <Target size={20} className="accent-gold" />
-                                <h4>Clean Prose Only</h4>
-                                <p>Filtered, non-technical outputs focused on human-readable legal logic.</p>
+                                <h4>Formatted Precision</h4>
+                                <p>High-speed streaming with full markdown rendering support.</p>
                             </div>
                             <div className="cap-card">
                                 <BookOpen size={20} className="accent-gold" />
-                                <h4>Streaming Narrative</h4>
-                                <p>Real-time argument generation with cinematic loading effects.</p>
+                                <h4>Live Ledger</h4>
+                                <p>Real-time argument generation with cinematic editorial layout.</p>
                             </div>
                         </div>
                     </div>
@@ -113,18 +138,7 @@ function App() {
                                         <span className="entry-actor">{entry.agent}</span>
                                     </div>
                                     <div className="entry-content">
-                                        {entry.type === 'system' ? (
-                                            <div className="system-notice title-font italic">
-                                                <Typewriter text={entry.content} delay={10} />
-                                            </div>
-                                        ) : (
-                                            <p>
-                                                <Typewriter
-                                                    text={entry.content}
-                                                    delay={entry.type === 'verdict' ? 30 : 5}
-                                                />
-                                            </p>
-                                        )}
+                                        <Typewriter text={entry.content} />
                                     </div>
                                     <div className="entry-footer">
                                         <div className="line-dec" />
