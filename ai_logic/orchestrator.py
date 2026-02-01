@@ -1,6 +1,8 @@
 import asyncio
 import logging
 import re
+import json
+import random
 from typing import List, Dict, Callable
 from .agents import LawyerAgent, JudgeAgent
 from .tools import TOOLS
@@ -10,92 +12,111 @@ logger = logging.getLogger(__name__)
 
 class CourtOrchestrator:
     def __init__(self):
+        # Fresh instances. 
+        # CANCELLING "Lawyer" terminology in prompts to avoid "Court" roleplay.
+        # Focusing on "Debater" / "Problem Solver" roles.
         self.prosecution = [
-            LawyerAgent("Chief Prosecutor", "Prosecution", "Present formal arguments. Use standard markdown for emphasis (bold/italic) but avoid technical symbols like pipes or code blocks."),
-            LawyerAgent("Evidence Specialist", "Prosecution", "Support with facts using clear, professional markdown.")
+            LawyerAgent("Red Agent A", "Team Red", "You are a fierce debater for Team Red. Your goal is to PROVE your solution is the best. Aggressively dismantle Team Blue's logic. Short, fast, direct responses."),
+            LawyerAgent("Red Agent B", "Team Red", "Support Team Red. Find holes in Blue's argument. Be punchy and quick.")
         ]
         self.defense = [
-            LawyerAgent("Lead Defender", "Defense", "Defend vigorously using standard markdown for emphasis."),
-            LawyerAgent("Tactical Counsel", "Defense", "Assist with clear, professional language.")
+            LawyerAgent("Blue Agent X", "Team Blue", "You are a fierce debater for Team Blue. Your goal is to PROVE your solution is the best. Aggressively dismantle Team Red's logic. Short, fast, direct responses."),
+            LawyerAgent("Blue Agent Y", "Team Blue", "Support Team Blue. Expose Red's fallacies. Be punchy and quick.")
         ]
         self.judges = [
-            JudgeAgent(f"Justice {i+1}", "Provide rulings in formal prose with markdown emphasis.") for i in range(4)
+            JudgeAgent(f"Judge {i+1}", "You are a critical evaluator watching a high-speed debate. You will eventually decide the winner.") for i in range(4)
         ]
         self.transcript = []
+        self.should_stop = False
 
     def scrub_output(self, text: str) -> str:
-        """Removes technical noise but keeps semantic markdown like bold/italic."""
-        # Remove [TOOL: ...] tags
         text = re.sub(r"\[TOOL:.*?\]", "", text)
-        # Remove Markdown Tables (but keep simple bolding/italics)
         text = re.sub(r"\|.*\|", "", text) 
         text = re.sub(r"[-:]{3,}", "", text) 
-        # Remove technical code blocks
         text = re.sub(r"```.*?```", "", text, flags=re.DOTALL)
-        # Trim whitespace
         return text.strip()
 
-    async def run_debate(self, case_description: str, event_callback: Callable = None, rounds: int = 2):
-        async def emit(event_type: str, agent_name: str, content: str):
+    async def run_debate(self, case_description: str, event_callback: Callable = None):
+        self.should_stop = False
+        
+        async def emit(event_type: str, agent_name: str, content: str, metadata: dict = None):
             clean_content = self.scrub_output(content)
             if not clean_content: return
-            
-            event = {"type": event_type, "agent": agent_name, "content": clean_content}
+            event = {"type": event_type, "agent": agent_name, "content": clean_content, **(metadata or {})}
             self.transcript.append(event)
             if event_callback:
-                try:
-                    await event_callback(event)
-                except Exception as e:
-                    logger.error(f"Failed to emit event: {e}")
+                await event_callback(event)
 
-        await emit("system", "Court Clerk", f"The legal proceedings for **{case_description}** have officially commenced.")
+        # Initial problem setup
+        await emit("system", "COURT", f"PROBLEM: {case_description}. DEBATE INITIALIZED. SOLVE IT.")
 
-        async def act_with_tools(agent, prompt):
-            try:
-                raw_response = await agent.act(prompt)
-                if "[TOOL:" in raw_response:
-                    match = re.search(r"\[TOOL:\s*(\w+):\s*(.*?)\]", raw_response)
-                    if match:
-                        tool_name = match.group(1).lower()
-                        query = match.group(2).strip()
-                        if tool_name in TOOLS:
-                            tool_result = await TOOLS[tool_name](query)
-                            raw_response = await agent.act(f"Context: {prompt}\n\nEvidence Found: {tool_result}\n\nFormulate your FINAL statement with appropriate markdown emphasis.")
-                return raw_response
-            except Exception as e:
-                logger.error(f"Error in {agent.name}: {e}")
-                return f"Statement withheld due to procedural error."
+        async def get_response(agent, prompt):
+            full_prompt = f"{prompt}\n\nINSTRUCTION: 1 sentence. Maximum impact. React specifically to the opponents."
+            return await agent.act(full_prompt)
 
-        # 1. Opening Statements
-        tasks = [
-            act_with_tools(self.prosecution[0], f"Opening statement: {case_description}"),
-            act_with_tools(self.defense[0], f"Opening statement: {case_description}")
+        round_idx = 0
+        while not self.should_stop:
+            round_idx += 1
+            
+            # Context: Get last 2 arguments to react to (so they aren't talking to themselves)
+            # If it's the first round, they react to the problem.
+            recent_context = ""
+            if len(self.transcript) > 2:
+                recent_history = [e['content'] for e in self.transcript[-2:] if e['type'] == 'argument']
+                recent_context = "Opponents said:\n" + "\n".join(recent_history)
+            else:
+                recent_context = f"The Problem is: {case_description}"
+
+            # PARALLEL EXECUTION: Both teams generate their attack at the exact same time
+            # They are reacting to the *previous* state, creating a "shouting match" effect.
+            red_agent = self.prosecution[round_idx % 2]
+            blue_agent = self.defense[round_idx % 2]
+            
+            # Launch both tasks
+            red_task = get_response(red_agent, f"Context:\n{recent_context}\n\nTask: ATTACK Blue's position. Defend Red.")
+            blue_task = get_response(blue_agent, f"Context:\n{recent_context}\n\nTask: ATTACK Red's position. Defend Blue.")
+            
+            # Wait for both to finish (True Parallelism in Generation)
+            results = await asyncio.gather(red_task, blue_task)
+            red_reply, blue_reply = results
+
+            # Emit them (Order randomized slightly to feel organic, or fixed. Let's do fixed for readability but fast)
+            await emit("argument", red_agent.name, red_reply, {"team": "Red"})
+            await emit("argument", blue_agent.name, blue_reply, {"team": "Blue"})
+            
+            # Small breath for the UI
+            await asyncio.sleep(0.2)
+            
+            if round_idx > 100: break # Safety limit
+
+        # Deliberation Phase
+        await emit("system", "COURT", "STOP. JUDGES ARE DELIBERATING.")
+        
+        this_trial_record = "\n".join([f"{e['agent']}: {e['content']}" for e in self.transcript if e['type'] in ['argument']])
+        
+        # Parallel Judge Deliberation (All 4 verify at once)
+        judge_tasks = []
+        for judge in self.judges:
+            judge_tasks.append(judge.act(f"Analyze this debate. Who provided the better solution? Red or Blue? Be brief.\nRecord:\n{this_trial_record}"))
+        
+        judge_opinions = await asyncio.gather(*judge_tasks)
+        
+        for i, op in enumerate(judge_opinions):
+            await emit("deliberation", self.judges[i].name, op)
+
+        # Final Vote
+        vote_tasks = [
+            j.act(f"VOTE NOW. 'RED' or 'BLUE' only. Record:\n{this_trial_record}")
+            for j in self.judges
         ]
-        results = await asyncio.gather(*tasks)
-        await emit("argument", self.prosecution[0].name, results[0])
-        await emit("argument", self.defense[0].name, results[1])
-
-        # 2. Debate
-        for r in range(1, rounds + 1):
-            history = "\n".join([f"{e['agent']}: {e['content']}" for e in self.transcript if e['type'] in ['argument', 'rebuttal']])
-            tasks = [
-                act_with_tools(self.prosecution[0], f"Rebut opposition. Transcript:\n{history}"),
-                act_with_tools(self.defense[0], f"Rebut opposition. Transcript:\n{history}")
-            ]
-            round_res = await asyncio.gather(*tasks)
-            await emit("rebuttal", self.prosecution[0].name, round_res[0])
-            await emit("rebuttal", self.defense[0].name, round_res[1])
-
-        # 3. Deliberation
-        full_trial = "\n".join([f"{e['agent']}: {e['content']}" for e in self.transcript if e['type'] in ['argument', 'rebuttal']])
-        judge_tasks = [judge.act(f"Judicial opinion:\n{full_trial}") for judge in self.judges]
-        opinions = await asyncio.gather(*judge_tasks)
-        for i, opt in enumerate(opinions):
-            await emit("deliberation", self.judges[i].name, opt)
-
-        # 4. Verdict
-        consensus = await self.judges[0].act("Consensus verdict based on opinions:\n" + "\n".join(opinions))
-        await emit("verdict", "The High Court", consensus)
-
-        await emit("system", "Court", "Trial adjourned.")
+        votes = await asyncio.gather(*vote_tasks)
+        
+        red_votes = sum(1 for v in votes if "RED" in v.upper())
+        blue_votes = sum(1 for v in votes if "BLUE" in v.upper())
+        winner = "RED TEAM" if red_votes > blue_votes else "BLUE TEAM"
+        if red_votes == blue_votes: winner = "DRAW"
+        
+        await emit("verdict", "HIGH COUNCIL", f"VERDICT: {winner} ({max(red_votes, blue_votes)} votes).", {"votes": {"red": red_votes, "blue": blue_votes}})
+        
+        await emit("system", "COURT", "SESSION CLOSED.")
         return self.transcript

@@ -1,17 +1,9 @@
-import sys
-import os
-# Add project root to sys.path
-sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
-import asyncio
-import json
-import logging
-logging.basicConfig(level=logging.INFO)
-logger = logging.getLogger(__name__)
-
 from ai_logic.orchestrator import CourtOrchestrator
+import json
+import asyncio
+import logging
 
 app = FastAPI()
 
@@ -23,43 +15,46 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-orchestrator = CourtOrchestrator()
-
 @app.get("/")
 async def root():
-    return {"message": "LMSCourt API is running"}
-
-@app.on_event("shutdown")
-async def shutdown_event():
-    from ai_logic.ollama_client import client
-    await client.close()
+    return {"status": "LMSCourt API is running"}
 
 @app.websocket("/ws/trial")
 async def websocket_endpoint(websocket: WebSocket):
     await websocket.accept()
-    logger.info("WebSocket connection accepted")
+    orchestrator = CourtOrchestrator()
+    
     try:
+        # 1. Wait for initiation
         data = await websocket.receive_text()
-        case_data = json.loads(data)
-        case_description = case_data.get("description", "A mysterious case.")
-        logger.info(f"Received case: {case_description[:50]}...")
+        request = json.loads(data)
+        case_description = request.get("description", "Generic Dispute")
 
-        async def send_to_client(event):
-            await websocket.send_json(event)
+        async def callback(event):
+            await websocket.send_text(json.dumps(event))
 
-        await orchestrator.run_debate(case_description, event_callback=send_to_client)
+        # 2. Run the debate as a background task so we can listen for STOP
+        debate_task = asyncio.create_task(orchestrator.run_debate(case_description, callback))
+
+        # 3. Listen for the STOP command from frontend
+        while not debate_task.done():
+            try:
+                # Use a small timeout to keep checking debate_task status
+                raw_cmd = await asyncio.wait_for(websocket.receive_text(), timeout=1.0)
+                cmd_data = json.loads(raw_cmd)
+                if cmd_data.get("command") == "STOP_AND_DELIBERATE":
+                    orchestrator.should_stop = True
+                    print("GAVEL STRUCK: Stopping debate...")
+            except asyncio.TimeoutError:
+                continue
+            except WebSocketDisconnect:
+                debate_task.cancel()
+                break
+
+        await debate_task
 
     except WebSocketDisconnect:
-        logger.info("Client disconnected from WebSocket")
+        print("Frontend disconnected")
     except Exception as e:
-        logger.error(f"WebSocket error: {e}", exc_info=True)
-        await websocket.send_json({"type": "error", "content": str(e)})
-    finally:
-        try:
-            await websocket.close()
-        except:
-            pass
-
-if __name__ == "__main__":
-    import uvicorn
-    uvicorn.run(app, host="0.0.0.0", port=8000)
+        print(f"Error: {e}")
+        await websocket.send_text(json.dumps({"type": "system", "agent": "System", "content": f"Connection Error: {str(e)}"}))
