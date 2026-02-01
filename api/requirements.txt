@@ -1,0 +1,7 @@
+fastapi
+uvicorn
+websockets
+pydantic
+aiohttp
+duckduckgo-search
+wikipedia
