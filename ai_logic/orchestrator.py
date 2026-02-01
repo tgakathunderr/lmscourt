@@ -11,88 +11,99 @@ logger = logging.getLogger(__name__)
 class CourtOrchestrator:
     def __init__(self):
         self.prosecution = [
-            LawyerAgent("Prosecutor 1", "Prosecution", "You are the lead prosecutor. Present strong evidence and arguments to support your case. Use wikipedia and duckduckgo search tools if needed (format: [TOOL: wikipedia: query] or [TOOL: duckduckgo: query])."),
-            LawyerAgent("Prosecutor 2", "Prosecution", "You are the secondary prosecutor. Support the lead prosecutor with additional arguments and rebuttals.")
+            LawyerAgent("Chief Prosecutor", "Prosecution", "Lead the charge. Use evidence. Format your responses as formal legal arguments. Do not include internal tool calls in your final output text."),
+            LawyerAgent("Evidence Specialist", "Prosecution", "Support with facts and data. Be precise.")
         ]
         self.defense = [
-            LawyerAgent("Defender 1", "Defense", "You are the lead defense. Defend your client by highlighting weaknesses in the prosecution's case and presenting counter-evidence. Use wikipedia and duckduckgo search tools if needed."),
-            LawyerAgent("Defender 2", "Defense", "You are the secondary defense. Support the lead defender with complementary arguments.")
+            LawyerAgent("Lead Defender", "Defense", "Defend vigorously. Challenge every prosecution point. Formal legal tone."),
+            LawyerAgent("Tactical Counsel", "Defense", "Support the defense with specific counter-evidence.")
         ]
         self.judges = [
-            JudgeAgent(f"Judge {i+1}", "You are a fair and impartial judge on a panel of 4. Observe the debate, deliberate with your fellow judges, and reach a consensus verdict based on the evidence presented.") for i in range(4)
+            JudgeAgent(f"Justice {i+1}", "Preside with extreme impartiality and wisdom.") for i in range(4)
         ]
         self.transcript = []
 
-    async def run_debate(self, case_description: str, event_callback: Callable = None):
+    def scrub_output(self, text: str) -> str:
+        """Removes internal tool calls, markdown code blocks, and other technical noise."""
+        # Remove [TOOL: ...] tags
+        text = re.sub(r"\[TOOL:.*?\]", "", text)
+        # Remove ```markdown or ``` tags
+        text = re.sub(r"```.*?```", "", text, flags=re.DOTALL)
+        # Remove triple backticks
+        text = text.replace("```", "")
+        # Trim whitespace
+        return text.strip()
+
+    async def run_debate(self, case_description: str, event_callback: Callable = None, rounds: int = 2):
         async def emit(event_type: str, agent_name: str, content: str):
-            event = {"type": event_type, "agent": agent_name, "content": content}
+            clean_content = self.scrub_output(content)
+            if not clean_content: return # Don't send empty messages after scrubbing
+            
+            event = {"type": event_type, "agent": agent_name, "content": clean_content}
             self.transcript.append(event)
-            logger.info(f"[{event_type}] {agent_name}: {content[:100]}...")
+            logger.info(f"[{event_type}] {agent_name}: {clean_content[:50]}...")
             if event_callback:
                 try:
                     await event_callback(event)
                 except Exception as e:
                     logger.error(f"Failed to emit event: {e}")
 
-        await emit("system", "System", f"Starting case: {case_description}")
+        await emit("system", "Court Clerk", f"Gavel strikes. The trial concerning '{case_description}' is now in session.")
 
-        # Helper to handle tool calls
         async def act_with_tools(agent, prompt):
             try:
-                response = await agent.act(prompt)
-                if "[TOOL:" in response:
-                    match = re.search(r"\[TOOL:\s*(\w+):\s*(.*?)\]", response)
+                raw_response = await agent.act(prompt)
+                # Handle tool calls internally, but only return the final "clean" response
+                if "[TOOL:" in raw_response:
+                    match = re.search(r"\[TOOL:\s*(\w+):\s*(.*?)\]", raw_response)
                     if match:
                         tool_name = match.group(1).lower()
                         query = match.group(2).strip()
                         if tool_name in TOOLS:
-                            await emit("system", agent.name, f"Searching {tool_name} for: {query}")
                             tool_result = await TOOLS[tool_name](query)
-                            await emit("system", agent.name, f"Retrieved evidence: {tool_result[:200]}...")
-                            # Get a refined response with the tool output
-                            response = await agent.act(f"Original Prompt: {prompt}\n\nRetrieved Evidence from {tool_name}: {tool_result}\n\nBased on this evidence, formulate your final response.")
-                return response
+                            # Get a final polished response using the tool data
+                            raw_response = await agent.act(f"Context: {prompt}\n\nEvidence Found ({tool_name}): {tool_result}\n\nUse this evidence to formulate your FINAL argument. DO NOT show the tool call tag in your response.")
+                return raw_response
             except Exception as e:
-                logger.error(f"Error in act_with_tools for {agent.name}: {e}")
-                return f"Error: Agent encountered a problem: {str(e)}"
+                logger.error(f"Error in {agent.name}: {e}")
+                return f"Statement withheld due to procedural error: {str(e)}"
 
-        # 1. Opening Arguments
-        logger.info("Starting opening arguments...")
+        # 1. Statements
+        await emit("system", "Court", "The floor is open for opening statements.")
         tasks = [
-            act_with_tools(self.prosecution[0], f"Case Initial Details: {case_description}. Present your opening argument."),
-            act_with_tools(self.defense[0], f"Case Initial Details: {case_description}. Present your opening argument.")
+            act_with_tools(self.prosecution[0], f"Present opening statement for: {case_description}"),
+            act_with_tools(self.defense[0], f"Present opening statement for: {case_description}")
         ]
-        args = await asyncio.gather(*tasks)
-        await emit("argument", self.prosecution[0].name, args[0])
-        await emit("argument", self.defense[0].name, args[1])
+        results = await asyncio.gather(*tasks)
+        await emit("argument", self.prosecution[0].name, results[0])
+        await emit("argument", self.defense[0].name, results[1])
 
-        # 2. Rebuttals
-        logger.info("Starting rebuttals...")
-        tasks = [
-            act_with_tools(self.prosecution[1], f"Rebut the opening argument of the defense. Context: {case_description}"),
-            act_with_tools(self.defense[1], f"Rebut the opening argument of the prosecution. Context: {case_description}")
-        ]
-        rebuttals = await asyncio.gather(*tasks)
-        await emit("rebuttal", self.prosecution[1].name, rebuttals[0])
-        await emit("rebuttal", self.defense[1].name, rebuttals[1])
+        # 2. Iterative Confrontation
+        for r in range(1, rounds + 1):
+            history = "\n".join([f"{e['agent']}: {e['content']}" for e in self.transcript if e['type'] in ['argument', 'rebuttal']])
+            
+            tasks = [
+                act_with_tools(self.prosecution[0], f"Rebut opposition's latest points. Transcript:\n{history}"),
+                act_with_tools(self.defense[0], f"Rebut opposition's latest points. Transcript:\n{history}")
+            ]
+            round_res = await asyncio.gather(*tasks)
+            await emit("rebuttal", self.prosecution[0].name, round_res[0])
+            await emit("rebuttal", self.defense[0].name, round_res[1])
 
-        # 3. Judicial Deliberation
-        logger.info("Starting judicial deliberation...")
-        await emit("system", "System", "Judges are now deliberating...")
-        summary_of_debate = "\n".join([f"{e['agent']}: {e['content']}" for e in self.transcript if e['type'] in ['argument', 'rebuttal']])
+        # 3. Deliberation
+        await emit("system", "Court", "The Judiciary Panel will now deliberate.")
+        full_trial = "\n".join([f"{e['agent']}: {e['content']}" for e in self.transcript if e['type'] in ['argument', 'rebuttal']])
         
-        judge_tasks = [judge.act(f"Review the following debate and provide your individual perspective: {summary_of_debate}") for judge in self.judges]
-        judge_opinions = await asyncio.gather(*judge_tasks)
+        judge_tasks = [judge.act(f"Provide a definitive ruling based on this trial record:\n{full_trial}") for judge in self.judges]
+        opinions = await asyncio.gather(*judge_tasks)
         
-        for i, opinion in enumerate(judge_opinions):
-            await emit("deliberation", self.judges[i].name, opinion)
+        for i, opt in enumerate(opinions):
+            await emit("deliberation", self.judges[i].name, opt)
 
-        # 4. Final Verdict
-        logger.info("Generating final verdict...")
-        await emit("system", "System", "Panel is reaching a consensus...")
-        consensus_prompt = "Based on the individual opinions and the debate transcript, reach a final verdict. Be concise and decisive.\nOpinions: " + "\n".join(judge_opinions)
-        verdict = await self.judges[0].act(consensus_prompt)
-        await emit("verdict", "Judiciary Panel", verdict)
+        # 4. Verdict
+        consensus_prompt = "Formalize a final, unified verdict based on the panel's deliberations:\n" + "\n".join(opinions)
+        final_verdict = await self.judges[0].act(consensus_prompt)
+        await emit("verdict", "Judiciary Supreme", final_verdict)
 
-        await emit("system", "System", "Trial concluded.")
+        await emit("system", "Court", "All rise. Trial adjourned.")
         return self.transcript

@@ -1,116 +1,139 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { Scale, Hammer, Gavel, User, Search, BookOpen, AlertCircle, Play } from 'lucide-react';
+import { Gavel, Search, Shield, Hammer, Info, Command, ArrowRight, Zap, Target, BookOpen } from 'lucide-react';
 import './App.css';
 
 function App() {
-    const [caseDescription, setCaseDescription] = useState('');
-    const [messages, setMessages] = useState([]);
-    const [status, setStatus] = useState('idle'); // idle, running, finished
-    const [ws, setWs] = useState(null);
-    const scrollRef = useRef(null);
+    const [caseInput, setCaseInput] = useState('');
+    const [ledger, setLedger] = useState([]);
+    const [appState, setAppState] = useState('DORMANT'); // DORMANT, ACTIVE, CONCLUDED
+    const [activeTeam, setActiveTeam] = useState(null);
+    const ledgerEndRef = useRef(null);
 
     useEffect(() => {
-        if (scrollRef.current) {
-            scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
-        }
-    }, [messages]);
+        ledgerEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+    }, [ledger]);
 
-    const startTrial = () => {
-        if (!caseDescription.trim()) return;
-
+    const initiateSession = () => {
+        if (!caseInput.trim()) return;
         const socket = new WebSocket('ws://localhost:8000/ws/trial');
-        setWs(socket);
-        setStatus('running');
-        setMessages([]);
+        setAppState('ACTIVE');
+        setLedger([]);
 
-        socket.onopen = () => {
-            socket.send(JSON.stringify({ description: caseDescription }));
+        socket.onopen = () => socket.send(JSON.stringify({ description: caseInput }));
+        socket.onmessage = (e) => {
+            const data = JSON.parse(e.data);
+            if (data.agent) setActiveTeam(data.agent.toLowerCase());
+            setLedger(prev => [...prev, { ...data, timestamp: new Date().toLocaleTimeString() }]);
         };
-
-        socket.onmessage = (event) => {
-            const data = JSON.parse(event.data);
-            setMessages((prev) => [...prev, data]);
-            if (data.type === 'verdict' || data.content === 'Trial concluded.') {
-                // setStatus('finished'); // Handled by system message usually
-            }
-        };
-
         socket.onclose = () => {
-            setStatus('finished');
+            setAppState('CONCLUDED');
+            setActiveTeam(null);
         };
-
-        socket.onerror = (error) => {
-            console.error('WebSocket Error:', error);
-            setStatus('idle');
-        };
-    };
-
-    const getAgentIcon = (type, agent) => {
-        if (type === 'system') return <AlertCircle className="icon-system" size={18} />;
-        if (type === 'argument' || type === 'rebuttal') {
-            return agent.includes('Prosecutor') ? <Hammer className="icon-prosecution" size={18} /> : <Scale className="icon-defense" size={18} />;
-        }
-        if (type === 'deliberation' || type === 'verdict') return <Gavel className="icon-judge" size={18} />;
-        return <User size={18} />;
     };
 
     return (
-        <div className="app-container">
-            <header className="glass">
-                <div className="logo">
-                    <Gavel size={32} color="#3b82f6" />
-                    <h1>LMSCourt</h1>
-                    <span className="badge">v1.0 (Alpha)</span>
+        <div className="ledger-app">
+            <div className="cyber-grid" />
+
+            <nav className="ledger-nav">
+                <div className="branding">
+                    <Command size={20} className="accent-gold" />
+                    <h2 className="title-font">LMS<span className="accent-gold">COURT</span></h2>
+                    <div className="sys-status">
+                        <span className={`pulse-dot ${appState}`}></span>
+                        <span className="mono-font">{appState} ENGINE</span>
+                    </div>
                 </div>
-                <p className="subtitle">AI-Powered Virtual Courtroom</p>
-            </header>
+                <div className="trial-info mono-font">
+                    SESSION_ID: {Math.random().toString(36).substr(2, 9).toUpperCase()}
+                </div>
+            </nav>
 
-            <main>
-                {status === 'idle' ? (
-                    <section className="setup glass">
-                        <h2>Initialize New Case</h2>
-                        <textarea
-                            placeholder="Enter case details, evidence sumary, or legal dispute..."
-                            value={caseDescription}
-                            onChange={(e) => setCaseDescription(e.target.value)}
-                        />
-                        <button className="btn-primary" onClick={startTrial}>
-                            <Play size={20} /> Start Trial
-                        </button>
-                    </section>
+            <main className="ledger-main">
+                {appState === 'DORMANT' ? (
+                    <div className="initiation-container">
+                        <header className="hero-text">
+                            <h1 className="title-font reveal-text">The Neural <br />Judiciary <span>Protocol</span></h1>
+                            <p>Autonomous multi-agent adjudication. High-fidelity legal simulation.</p>
+                        </header>
+
+                        <div className="protocol-input">
+                            <textarea
+                                className="mono-font"
+                                placeholder="PROMPT: Describe the legal dispute or factual conflict..."
+                                value={caseInput}
+                                onChange={(e) => setCaseInput(e.target.value)}
+                            />
+                            <button className="init-btn" onClick={initiateSession}>
+                                EXECUTE PROTOCOL <Zap size={16} />
+                            </button>
+                        </div>
+
+                        <div className="capabilities-grid">
+                            <div className="cap-card">
+                                <Target size={20} className="accent-gold" />
+                                <h4>Systematic Logic</h4>
+                                <p>Filtered, non-technical humanized output.</p>
+                            </div>
+                            <div className="cap-card">
+                                <BookOpen size={20} className="accent-gold" />
+                                <h4>Evidence Synthesizer</h4>
+                                <p>Web-augmented real-time research.</p>
+                            </div>
+                        </div>
+                    </div>
                 ) : (
-                    <section className="courtroom">
-                        <div className="sidebar glass">
-                            <h3>Judiciary Panel</h3>
-                            {[1, 2, 3, 4].map(i => (
-                                <div key={i} className="judge-card">
-                                    <Gavel size={16} /> Judge {i}
+                    <div className="proceedings-layout">
+                        <div className="timeline-container">
+                            {ledger.map((entry, i) => (
+                                <div key={i} className={`ledger-entry ${entry.type} reveal-text`}>
+                                    <div className="entry-meta mono-font">
+                                        <span className="entry-time">{entry.timestamp}</span>
+                                        <span className="entry-actor">{entry.agent}</span>
+                                    </div>
+                                    <div className="entry-content">
+                                        {entry.type === 'system' ? (
+                                            <div className="system-notice title-font italic">
+                                                {entry.content}
+                                            </div>
+                                        ) : (
+                                            <p>{entry.content}</p>
+                                        )}
+                                    </div>
+                                    <div className="entry-footer">
+                                        <div className="line-dec" />
+                                    </div>
                                 </div>
                             ))}
-                            <div className="divider"></div>
-                            <h3>Counsel</h3>
-                            <div className="counsel-card prose">Prosecution Team</div>
-                            <div className="counsel-card defen">Defense Team</div>
+                            <div ref={ledgerEndRef} />
                         </div>
 
-                        <div className="debate-stream glass" ref={scrollRef}>
-                            {messages.map((msg, idx) => (
-                                <div key={idx} className={`message ${msg.type}`}>
-                                    <div className="message-header">
-                                        {getAgentIcon(msg.type, msg.agent)}
-                                        <span className="agent-name">{msg.agent}</span>
-                                        <span className="msg-type">{msg.type}</span>
-                                    </div>
-                                    <div className="message-content">
-                                        {msg.content}
-                                    </div>
+                        <aside className="status-monitor">
+                            <div className="monitor-card glass">
+                                <h4 className="mono-font">REGISTERS</h4>
+                                <div className="register-item">
+                                    <Hammer size={14} className={activeTeam?.includes('prosecutor') ? 'glow-pro' : ''} />
+                                    <span>PROSECUTION</span>
+                                    <div className={`active-flag ${activeTeam?.includes('prosecutor') ? 'on' : ''}`} />
                                 </div>
-                            ))}
-                            {status === 'running' && (
-                                <div className="typing-indicator">Agents are deliberating...</div>
-                            )}
-                        </div>
-                    </section>
+                                <div className="register-item">
+                                    <Shield size={14} className={activeTeam?.includes('defense') ? 'glow-def' : ''} />
+                                    <span>DEFENSE</span>
+                                    <div className={`active-flag ${activeTeam?.includes('defense') ? 'on' : ''}`} />
+                                </div>
+                                <div className="register-item">
+                                    <Gavel size={14} />
+                                    <span>JUDICIARY</span>
+                                    <div className={`active-flag ${appState === 'ACTIVE' && !activeTeam ? 'on' : ''}`} />
+                                </div>
+                            </div>
+
+                            <div className="case-brief glass">
+                                <h4 className="mono-font">BRIEF</h4>
+                                <p>{caseInput.substring(0, 150)}...</p>
+                            </div>
+                        </aside>
+                    </div>
                 )}
             </main>
         </div>
